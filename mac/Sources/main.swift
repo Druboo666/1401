@@ -541,6 +541,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
         case "checkUpdate": checkUpdate()
         case "updateDriver": updateDriver(efi: b["efi"] as? String ?? "auto")
         case "updateApp": updateApp()
+        // "Install a driver archive": any driver .tar.gz the user picks, with its own installer's options
+        case "pickArchive": pickArchive()
+        case "installArchive":
+            installArchive(selection: b["opts"] as? [String: String] ?? [:], efi: b["efi"] as? String ?? "auto", dry: b["dry"] as? Bool ?? false)
         case "run":
             guard let mode = AppActions.directRunMode(b["mode"]) else { return }
             // install and dry runs use the package this app chose itself, never a path from the page (remove needs none)
@@ -1162,6 +1166,67 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
             }
             processDriverFile(at: tmpURL, plan: DownloadPlan(name: name, sha: sha, efi: efi, fromRelease: true, sig: sig, highDelay: highDelay))
         }
+    }
+    /// The archive picked with "Install a driver archive", read once: its SHA-256 (setup checks it again on its own
+    /// root-owned copy) and the options its install.sh accepts (the page's choices are checked against these).
+    var pickedArchive: (path: String, name: String, sha: String, version: String, options: [DriverArchive.Option])? = nil
+    func pickArchive() {
+        guard !runningSetup, pendingDownload == nil else {
+            send("archive", ["ok": false, "why": "1401 is busy; try again when it has finished"]); return }
+        let panel = NSOpenPanel()
+        panel.title = "Choose a NVIDIA driver package (.tar.gz)"
+        panel.message = "Any NullMoth-format driver package: nullmoth-nvidia-X.tar.gz, or a build such as nvidia-macos-driver-X-nvk.tar.gz"
+        panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        panel.canChooseFiles = true; panel.canChooseDirectories = false; panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        pickedArchive = nil
+        send("archive", ["state": "reading", "name": url.lastPathComponent])
+        DispatchQueue.global(qos: .userInitiated).async {
+            let path = url.path, name = url.lastPathComponent
+            func refuse(_ why: String) { DispatchQueue.main.async { self.send("archive", ["ok": false, "name": name, "why": why]) } }
+            guard name.hasSuffix(".tar.gz") || name.hasSuffix(".tgz") else { return refuse("\(name) is not a .tar.gz driver package") }
+            guard DriverArchive.layoutOK(path) else { return refuse("\(name) is not a driver package: everything in it must sit under pkgroot/, with pkgroot/install.sh") }
+            guard let script = DriverArchive.member(path, "pkgroot/install.sh") else { return refuse("could not read pkgroot/install.sh from \(name)") }
+            guard let sha = sha256(url) else { return refuse("could not read \(name)") }
+            let options = DriverArchive.options(installScript: script)
+            let version = DriverArchive.version(name: name, versionFile: DriverArchive.member(path, "pkgroot/VERSION", limit: 256))
+            var identity: [String: Any] = [:]
+            if let j = DriverArchive.member(path, "pkgroot/PACKAGE-IDENTITY.json", limit: 1 << 20),
+               let o = (try? JSONSerialization.jsonObject(with: Data(j.utf8))) as? [String: Any] {
+                for k in ["repository", "release_tag", "source_commit", "package_version"] { if let v = o[k] as? String { identity[k] = v } }
+            }
+            let sums = DriverArchive.member(path, "pkgroot/SHA256SUMS", limit: 4 << 20) != nil
+            DispatchQueue.main.async {
+                self.pickedArchive = (path, name, sha, version, options)
+                self.send("archive", ["ok": true, "name": name, "sha": sha, "version": version, "installed": self.installedDriverVersion(),
+                                      "identity": identity, "sums": sums, "options": DriverArchive.describe(options: options)])
+            }
+        }
+    }
+    func installArchive(selection: [String: String], efi: String, dry: Bool) {
+        guard let a = pickedArchive else { send("archive", ["ok": false, "why": "choose a driver package first"]); return }
+        guard let opts = DriverArchive.arguments(selection: selection, options: a.options) else {
+            send("archive", ["ok": false, "name": a.name, "why": "an option is not one this package's installer accepts, so nothing was run"]); return }
+        // the file must still be the one that was read
+        guard sha256(URL(fileURLWithPath: a.path)) == a.sha else {
+            pickedArchive = nil
+            send("archive", ["ok": false, "name": a.name, "why": "\(a.name) changed after it was chosen; choose it again"]); return }
+        if !dry {
+            let alert = NSAlert()
+            alert.messageText = "Install \(a.name)?"
+            var info = "This package is installed as you picked it: it is checked only by its SHA-256 (\(a.sha.prefix(16))...) and its own SHA256SUMS, not by a NullMoth signature."
+            let have = installedDriverVersion()
+            if !a.version.isEmpty && !have.isEmpty && App.newer(have, than: a.version) {
+                info += "\n\nIt is older than the installed driver (\(have)): this goes back to \(a.version)."
+            }
+            info += "\n\nInstaller options: " + (opts.isEmpty ? "the installer's defaults" : opts.joined(separator: " "))
+            info += "\n\nYour OpenCore config is backed up first, as with any install."
+            alert.informativeText = info
+            alert.addButton(withTitle: "Install"); alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { send("archive", ["ok": false, "name": a.name, "why": "Not installed."]); return }
+        }
+        let extra = opts.flatMap { ["--driver-opt", $0] }
+        run(mode: dry ? "dry" : "install", pkg: a.path, efi: efi, extra: extra, expectedSha: a.sha)
     }
     func cancelUpdateDriver() {
         // "dl" error, not "upd" error: it gives the Update driver button back instead of hiding it

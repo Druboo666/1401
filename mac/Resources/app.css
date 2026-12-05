@@ -87,3 +87,8 @@ table.ports th{width:auto;border-radius:0}table.ports td{border-radius:0}
 .usrc{color:var(--cyan);font-weight:bold;padding:0 6px;border:1px solid var(--cyan-line);border-radius:6px;background:var(--cyan-bg)}
 .unote{color:var(--muted)}
 .uwarn{color:var(--amber)}
+/* Install a driver archive: one row per installer option */
+table.arcopts{border-collapse:separate;border-spacing:0 6px;margin:6px 0}
+table.arcopts th{text-align:left;font:bold 13px "Courier New",Courier,monospace;color:var(--accent);padding-right:14px;white-space:nowrap;vertical-align:middle}
+table.arcopts td{color:var(--muted);font-size:13px}
+table.arcopts input[type=text]{font:13px "Courier New",Courier,monospace;color:var(--text);background:var(--well2);border:1px solid var(--line);border-radius:6px;padding:4px;width:260px}

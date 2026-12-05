@@ -44,13 +44,19 @@ SCOPE=${NULLMOTH_COLLECT_SCOPE:-full}
 want() { [ "$SCOPE" = full ] || [ "$1" = driver ]; }   # want full: Send logs only; want driver: both scopes
 AGENT=/Library/LaunchAgents/com.nullmoth.crashcheck.plist
 RECOVER=/Library/LaunchDaemons/com.nullmoth.recover.plist
-NATIVE=0; KNOBS=(); PROFILE=""; COLLECT=""; UPD=""; VERB=""; EFIREAD=""; PKG=""; SHA=""; CFG=""; EFI=auto; DRY=0; REMOVE=0; VIA=""; USBMAP=""; TOOL=""; APPBIN=""; MOUNTED=""; T=""; PKGDIR=""
+NATIVE=0; KNOBS=(); PROFILE=""; COLLECT=""; UPD=""; VERB=""; EFIREAD=""; PKG=""; SHA=""; DOPTS=(); CFG=""; EFI=auto; DRY=0; REMOVE=0; VIA=""; USBMAP=""; TOOL=""; APPBIN=""; MOUNTED=""; T=""; PKGDIR=""
 while [ $# -gt 0 ]; do case "$1" in
   --pkg) PKG=$2; shift;; --sha) SHA=$2; shift;; --config) CFG=$2; shift;; --efi) EFI=$2; shift;;
   --tool) TOOL=$2; shift;; --usbmap) USBMAP=$2; shift;; --app) APPBIN=$2; shift;; --dry) DRY=1;; --remove) REMOVE=1;; --via) VIA=$2; shift;; --verbose) VERB=$2; shift;; --update) UPD=$2; shift;; --collect-logs) COLLECT=$2; shift;;
   --efi-read) EFIREAD=$2; shift;;
   --knob) KNOBS+=("$2"); shift;; --profile) PROFILE=$2; shift;; --gpu-test) GPUTEST=$2; shift;; --backlight) BACKLIGHT=$2; shift;; --hidpi) HIDPI=$2; shift;; --xe) XE=$2; shift;; --hybrid) HYBRID=$2; shift;; --gpu-boost) GPUBOOST=$2; shift;; --experimental) EXPER=$2; shift;; --game-mode) GAMEMODE=$2; shift;; --ryzen-power) RYZEN=$2; shift;; --ryzen-limits) RYZENLIM=$2; shift;; --autologin-off) AUTOLOGINOFF=1;;
+  --driver-opt) DOPTS+=("$2"); shift;;
   *) echo "STOP unknown option $1"; echo "RESULT stop"; exit 2;; esac; shift; done
+# options for the package's own install.sh ("Install a driver archive" in the app, which takes them from that install.sh
+# and checks them first): plain words only, so nothing here can be read as more than one argument or as a path upward
+for o in "${DOPTS[@]+"${DOPTS[@]}"}"; do
+  case "$o" in ""|*..*|*[!A-Za-z0-9\ ._/=-]*) echo "STOP driver installer option refused: $o"; echo "RESULT stop"; exit 2;; esac
+done
 step() { echo "STEP $*"; }; ok() { echo "OK $*"; }; note() { echo "NOTE $*"; }
 KT=""
 cleanup() { for d in $MOUNTED; do diskutil unmount "$d" >/dev/null 2>&1; done; [ -n "$T" ] && rm -rf "$T"; [ -n "${KT:-}" ] && rm -rf "$KT"; [ -n "${PKGDIR:-}" ] && rm -rf "$PKGDIR"; }
@@ -2574,8 +2580,9 @@ step "Installing the driver"
 T=$(mktemp -d /var/tmp/nullmoth.XXXX)
 tar -xzf "$PKG" -C "$T" || stop "could not unpack the package"
 [ -x "$T/pkgroot/install.sh" ] || stop "the package has no install.sh"
-if [ $DRY = 1 ]; then out=$(CHECK=1 /bin/bash "$T/pkgroot/install.sh" --payload "$T/pkgroot" 2>&1); rc=$?
-else out=$(/bin/bash "$T/pkgroot/install.sh" --payload "$T/pkgroot" 2>&1); rc=$?; fi
+[ ${#DOPTS[@]} -gt 0 ] && note "driver installer options: ${DOPTS[*]}"
+if [ $DRY = 1 ]; then out=$(CHECK=1 /bin/bash "$T/pkgroot/install.sh" --payload "$T/pkgroot" "${DOPTS[@]+"${DOPTS[@]}"}" 2>&1); rc=$?
+else out=$(/bin/bash "$T/pkgroot/install.sh" --payload "$T/pkgroot" "${DOPTS[@]+"${DOPTS[@]}"}" 2>&1); rc=$?; fi
 echo "$out" | sed -E '/^$/d;s/^== /NOTE /;s/^   ok  /NOTE /;s/^   STOP: /STOP /;s/^   NOTE: /NOTE /'
 if [ "$rc" != 0 ]; then
   [ $DRY = 0 ] && [ -n "${BKC:-}" ] && [ -f "$BKC" ] && cp -p "$BKC" "$C" && note "OpenCore config put back as it was before"
@@ -2615,6 +2622,8 @@ if [ -n "$PROFILE" ] && [ -f "$PROFILE" ]; then
 fi
 # the version the app compares with the newest release ("Update driver"); world-readable, the app runs as the user
 DV=$(basename "$PKG" | sed -n -e 's/^nullmoth-nvidia-\([0-9][0-9.]*\)\.tar\.gz$/\1/p' -e 's/^nvidia-macos-driver-\([0-9][0-9.]*\)-nvk\.tar\.gz$/\1/p')
+# a package with some other name (a build picked with "Install a driver archive"): its VERSION file
+[ -z "$DV" ] && [ -f "$T/pkgroot/VERSION" ] && DV=$(head -c 64 "$T/pkgroot/VERSION" | tr -d '[:space:]' | sed -n 's/^\([0-9][0-9.]*\).*/\1/p')
 [ -n "$DV" ] && { echo "$DV" > "$ST/driver-version.tmp" && chmod 644 "$ST/driver-version.tmp" && mv "$ST/driver-version.tmp" "$ST/driver-version"; }
 # the macOS this install was set up for: after a macOS update that skipped "Prepare for Tahoe" the driver is parked by
 # the new system, and the app compares this with the running macOS to say so (os-major is also written by update finish)

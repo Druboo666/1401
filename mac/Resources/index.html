@@ -54,6 +54,12 @@
 <p><b>Early updates.</b> A new driver goes first to people who turn this on, and reaches everyone once their machines show it made nothing worse. Turn it on to get releases a day or two early and send logs when something is off.</p>
 <p class="row"><button type="button" class="b" id="earlyon">Turn early updates on</button> <button type="button" class="b" id="earlyoff" hidden>Turn early updates off</button> <span id="earlyr"></span></p></div>
 
+<div class="pane card"><p class="sh">Install a driver archive</p>
+<p>Install any NullMoth-format NVIDIA driver package you already have: an official <code>nullmoth-nvidia-X.tar.gz</code>, or a build such as HighDelay's <code>nvidia-macos-driver-X-nvk.tar.gz</code>. 1401 reads the options the package's own installer accepts and lets you set them. It is installed the same way as above, with your OpenCore config backed up first, but it is checked only by its SHA-256 and its own SHA256SUMS, not by a NullMoth signature.</p>
+<p class="row"><button type="button" class="b" id="arcpick">Choose a driver .tar.gz...</button> <span id="arcr"></span></p>
+<div id="arcbox" hidden><table class="arcopts" id="arcopts"></table>
+<p class="row"><button type="button" class="b" id="arcdry">Show me the changes</button> <button type="button" class="b go" id="arcgo">Install this package</button></p></div></div>
+
 <div class="pane card"><p class="sh">Update to macOS 26 Tahoe</p>
 <p>From macOS 15, <b>Prepare this Mac for Tahoe</b> installs or updates the driver, parks it, and gives the installer the small GPU BAR it needs so its screens show. Then install macOS 26 from Software Update; the first start after the update sets the driver up for Tahoe and restarts once by itself. <b>Cancel the Tahoe preparation</b> puts everything back.</p>
 <p class="row"><button type="button" class="b" id="upd" disabled>Prepare this Mac for Tahoe</button> <button type="button" class="b" id="swu" hidden>Open Software Update</button> <button type="button" class="b" id="updc">Cancel the Tahoe preparation</button> <span id="updt"></span></p></div>
