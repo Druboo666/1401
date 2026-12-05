@@ -96,6 +96,44 @@ func services(_ cls: String) -> [io_registry_entry_t] {
     IOObjectRelease(it); return out
 }
 
+/// BAR facts for drivers that do not publish nvrm-bar1-mb / nvrm-rebar / nvrm-above-4g on the card (the HighDelay NVK
+/// fork). They are worked out from what such drivers do publish: "nvrm-bars" on the NVRM service under the card
+/// ("bar1@0x14:<address>+<size>", the window the driver uses now) and the card's "assigned-addresses" (the BAR1 the
+/// firmware handed macOS). Values already published by the driver are never replaced.
+func forkBarFacts(_ pci: io_registry_entry_t, into facts: inout [String: Any]) {
+    // current BAR1 from nvrm-bars on the NVRM child
+    var curAddr: UInt64?, curSize: UInt64?
+    for c in children(pci) {
+        defer { IOObjectRelease(c) }
+        guard let bars = str(c, "nvrm-bars") else { continue }
+        for tok in bars.split(separator: " ") where tok.hasPrefix("bar1@") {
+            let parts = tok.split(separator: ":").dropFirst().first?.split(separator: "+") ?? []
+            if parts.count == 2,
+               let a = UInt64(parts[0].replacingOccurrences(of: "0x", with: ""), radix: 16),
+               let z = UInt64(parts[1].replacingOccurrences(of: "0x", with: ""), radix: 16) { curAddr = a; curSize = z }
+        }
+    }
+    // firmware BAR1 from assigned-addresses: 20-byte records (phys.hi, phys.mid, phys.lo, size.hi, size.lo), little-endian;
+    // the low byte of phys.hi is the config register, 0x14 for BAR1
+    var fwAddr: UInt64?, fwSize: UInt64?
+    if let d = prop(pci, "assigned-addresses") as? Data {
+        let b = [UInt8](d)
+        func w(_ i: Int) -> UInt64 { UInt64(b[i]) | UInt64(b[i+1]) << 8 | UInt64(b[i+2]) << 16 | UInt64(b[i+3]) << 24 }
+        var i = 0
+        while i + 20 <= b.count {
+            if b[i] == 0x14 { fwAddr = w(i+4) << 32 | w(i+8); fwSize = w(i+12) << 32 | w(i+16) }
+            i += 20
+        }
+    }
+    let mb: (UInt64) -> Int = { Int($0 >> 20) }
+    if let z = curSize { facts["nvrm-bar1-mb"] = mb(z) }
+    if let z = fwSize, z > 0 { facts["nvrm-bar1-firmware-mb"] = mb(z) }
+    if facts["nvrm-above-4g"] == nil, let a = fwAddr ?? curAddr {
+        facts["nvrm-above-4g"] = a >= 1 << 32 ? "on (BAR1 placed above 4 GB)" : "off (BAR1 placed below 4 GB)"
+    }
+    if facts["nvrm-rebar"] == nil, let z = curSize, z > 256 << 20 { facts["nvrm-rebar"] = "on" }
+}
+
 func pciDisplays() -> [[String: Any]] {
     services("IOPCIDevice").compactMap { s in
         defer { IOObjectRelease(s) }
@@ -111,6 +149,7 @@ func pciDisplays() -> [[String: Any]] {
         var facts: [String: Any] = [:]
         for k in ["nvrm-bar1-mb", "nvrm-bar1-firmware-mb", "nvrm-rebar-max-mb"] { if let v = u32(s, k) { facts[k] = Int(v) } }
         for k in ["nvrm-rebar", "nvrm-above-4g", "nvrm-aspm"] { if let v = str(s, k) { facts[k] = v } }
+        if v == 0x10de && facts["nvrm-bar1-mb"] == nil { forkBarFacts(s, into: &facts) }
         if !facts.isEmpty { identity["nvrm"] = facts }
         return identity
     }
@@ -908,17 +947,31 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
         var sig: String? = nil
         // the site's copy of the same file, tried once if GitHub refuses or drops the download
         var mirror: URL? = nil
+        // A HighDelay package: HighDelay releases carry no NullMoth signature, so it is checked only against the SHA-256
+        // in that same release's SHA256SUMS (the user chose this source) and against downgrades.
+        var highDelay = false
     }
     var pendingDownload: (id: Int, plan: DownloadPlan)? = nil
     var runningSetup = false
     lazy var downloadSession = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
     var latest: (version: String, name: String, url: URL, sha: String, sig: String?)? = nil
     var latestApp: (version: String, name: String, url: URL, sha: String, sig: URL?)? = nil
+    /// The newest HighDelay driver package, read before the official release on every check; nil when unreachable.
+    var highDelay: (version: String, name: String, url: URL, sha: String)? = nil
+    /// `latest` is HighDelay's package (no NullMoth signature) rather than the official one.
+    var latestIsHighDelay = false
     static func releaseAppVersion(_ name: String) -> String? {
         guard let match = name.range(of: #"^1401-Mac-([0-9]+\.[0-9]+(?:\.[0-9]+)?)\.zip$"#, options: .regularExpression) else { return nil }
         return String(name[match].dropFirst("1401-Mac-".count).dropLast(".zip".count))
     }
     var appVersion: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0" }
+    /// HighDelay's package name: nvidia-macos-driver-3.0.3-nvk.tar.gz -> "3.0.3".
+    static func highDelayDriverVersion(_ name: String) -> String? {
+        guard let match = name.range(of: #"^nvidia-macos-driver-([0-9]+\.[0-9]+(?:\.[0-9]+)?)-nvk\.tar\.gz$"#, options: .regularExpression) else { return nil }
+        return String(name[match].dropFirst("nvidia-macos-driver-".count).dropLast("-nvk.tar.gz".count))
+    }
+    /// The version in either an official or a HighDelay package name.
+    static func anyDriverVersion(_ name: String) -> String? { releaseDriverVersion(name) ?? highDelayDriverVersion(name) }
     static func releaseDriverVersion(_ name: String) -> String? {
         guard let match = name.range(of: #"^nullmoth-nvidia-([0-9]+\.[0-9]+(?:\.[0-9]+)?)\.tar\.gz$"#, options: .regularExpression) else { return nil }
         return String(name[match].dropFirst("nullmoth-nvidia-".count).dropLast(".tar.gz".count))
@@ -945,7 +998,48 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
         return Int(s.trimmingCharacters(in: .whitespacesAndNewlines))
     }
     func installedDriverVersion() -> String { App.recordedDriverVersion() }
+    /// HighDelay's newest release: its driver package and that package's SHA-256 from the release's SHA256SUMS.
+    func fetchHighDelay() -> (version: String, name: String, url: URL, sha: String)? {
+        guard let d = syncGet(UpdateChannel.highDelayLatestURL, timeout: 20),
+              let payload = try? JSONSerialization.jsonObject(with: d),
+              let j = UpdateChannel.pick(payload, early: false),
+              let assets = j["assets"] as? [[String: Any]] else { return nil }
+        var pkg: (String, String, URL)? = nil; var sums: URL? = nil
+        for a in assets {
+            guard let n = a["name"] as? String, let u = (a["browser_download_url"] as? String).flatMap(URL.init(string:)),
+                  u.scheme == "https" else { continue }
+            if n == "SHA256SUMS" || n == "SHA256SUMS.txt" { sums = u }
+            if let v = App.highDelayDriverVersion(n), pkg == nil || App.newer(v, than: pkg!.0) { pkg = (v, n, u) }
+        }
+        guard let pkg, let sums, let sd = syncGet(sums, timeout: 30), let txt = String(data: sd, encoding: .utf8) else { return nil }
+        let sha = txt.split(separator: "\n").compactMap { l -> String? in
+            let f = l.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard f.count >= 2, let last = f.last else { return nil }
+            var name = String(last); if name.hasPrefix("*") { name.removeFirst() }; if name.hasPrefix("./") { name.removeFirst(2) }
+            return name == pkg.1 ? String(f[0]).lowercased() : nil }.first ?? ""
+        guard sha.count == 64, sha.allSatisfy({ $0.isHexDigit }) else { return nil }
+        return (pkg.0, pkg.1, pkg.2, sha)
+    }
+    /// Report HighDelay's package when the official release could not be read at all.
+    func reportHighDelayOnly(_ hd: (version: String, name: String, url: URL, sha: String)) {
+        DispatchQueue.main.async {
+            self.latest = (hd.version, hd.name, hd.url, hd.sha, nil); self.latestIsHighDelay = true
+            let have = self.installedDriverVersion()
+            let driverOK = OSGate.driverInstallAllowed(major: OSGate.currentMajor)
+            self.send("upd", ["state": "checked", "latest": hd.version, "installed": have,
+                              "newer": driverOK && (have.isEmpty || App.newer(hd.version, than: have)),
+                              "app": "", "appHave": self.appVersion, "appNewer": false,
+                              "channel": "stable", "prerelease": false, "source": "HighDelay"])
+        }
+    }
     func checkUpdate() {
+        // Driver updates: HighDelay's release first, the official one as the fallback. App updates: official only.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let hd = self.fetchHighDelay()
+            DispatchQueue.main.async { self.highDelay = hd; self.checkOfficialUpdate() }
+        }
+    }
+    func checkOfficialUpdate() {
         // early updates first ask the site's channels file which pre-release (if any) is offered; everyone else, and
         // an early install whose channels file cannot be read, gets /releases/latest
         guard UpdateChannel.isOn else { return checkRelease(UpdateChannel.latestURL, early: false) }
@@ -964,6 +1058,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
                   let j = UpdateChannel.pick(payload, early: early),
                   j["assets"] is [[String: Any]] else {
                 if let m = self.mirrorRelease() { return self.processRelease(m, early: early) }
+                if let hd = self.highDelay { return self.reportHighDelayOnly(hd) }
                 return fail("could not reach the release list (\(err?.localizedDescription ?? "HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0)"))") }
             self.processRelease(j, early: early)
         }.resume()
@@ -1001,9 +1096,13 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
                     pkg = (version, n, u)
                 }
             }
-            guard let pkg, let sums else { return fail("the latest release has no driver package or no SHA256SUMS.txt") }
+            guard let pkg, let sums else {
+                if let hd = highDelay { return reportHighDelayOnly(hd) }
+                return fail("the latest release has no driver package or no SHA256SUMS.txt") }
             DispatchQueue.global(qos: .userInitiated).async {
-                guard let sd = syncGetMirrored(sums, timeout: 30), let txt = String(data: sd, encoding: .utf8) else { return fail("could not read SHA256SUMS.txt") }
+                guard let sd = syncGetMirrored(sums, timeout: 30), let txt = String(data: sd, encoding: .utf8) else {
+                    if let hd = self.highDelay { return self.reportHighDelayOnly(hd) }
+                    return fail("could not read SHA256SUMS.txt") }
                 let sha = txt.split(separator: "\n").compactMap { l -> String? in
                     let f = l.split(whereSeparator: { $0 == " " || $0 == "\t" }); return f.count >= 2 && f.last.map(String.init) == pkg.1 ? String(f[0]).lowercased() : nil }.first ?? ""
                 guard sha.count == 64 else { return fail("SHA256SUMS.txt does not list \(pkg.1)") }
@@ -1021,28 +1120,34 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
                     guard let n = x["name"] as? String, n == pkg.1 + ".bsig",
                           let u = (x["browser_download_url"] as? String).flatMap(URL.init(string:)), u.scheme == "https" else { return nil }
                     return u }.first.flatMap { syncGetMirrored($0, timeout: 30) }.flatMap { String(data: $0, encoding: .utf8) }
+                // HighDelay's package, when it could be read, is the driver update; the official one is the fallback.
+                let hd = DispatchQueue.main.sync { self.highDelay }
                 DispatchQueue.main.async {
-                    self.latest = (pkg.0, pkg.1, pkg.2, sha, pkgSig)
+                    if let hd { self.latest = (hd.version, hd.name, hd.url, hd.sha, nil); self.latestIsHighDelay = true }
+                    else { self.latest = (pkg.0, pkg.1, pkg.2, sha, pkgSig); self.latestIsHighDelay = false }
                     if let a = appz, appSha.count == 64 { self.latestApp = (a.0, a.1, a.2, appSha, appSig) }
                 }
+                let driverLatest = hd?.version ?? pkg.0
                 let have = self.installedDriverVersion()
                 let appNewer = appz.map { appSha.count == 64 && App.newer($0.0, than: self.appVersion) } ?? false
                 // outside macOS 15 and 26 a driver release is never offered (the app's own update still is)
                 let driverOK = OSGate.driverInstallAllowed(major: OSGate.currentMajor)
-                self.send("upd", ["state": "checked", "latest": pkg.0, "installed": have,
-                                  "newer": driverOK && (have.isEmpty || App.newer(pkg.0, than: have)),
+                self.send("upd", ["state": "checked", "latest": driverLatest, "installed": have,
+                                  "source": hd == nil ? "NullMoth" : "HighDelay",
+                                  "newer": driverOK && (have.isEmpty || App.newer(driverLatest, than: have)),
                                   "app": appz?.0 ?? "", "appHave": self.appVersion, "appNewer": appNewer,
                                   "channel": early ? "early" : "stable", "prerelease": prerelease])
             }
     }
-    func startDownload(name: String, sha: String, url: URL, efi: String?, fromRelease: Bool = false, sig: String? = nil) {
+    func startDownload(name: String, sha: String, url: URL, efi: String?, fromRelease: Bool = false, sig: String? = nil, highDelay: Bool = false) {
         // A click while busy used to return silently, leaving "Downloading the newest driver..." on screen for good.
         if pendingDownload != nil { send("dl", ["state": "error", "why": "a download is already running; wait for it to finish"]); return }
         if runningSetup { send("dl", ["state": "error", "why": "setup is still running; try again when it has finished"]); return }
         do { try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true) }
         catch { send("dl", ["state": "error", "why": error.localizedDescription]); return }
         let task = downloadSession.downloadTask(with: url)
-        pendingDownload = (task.taskIdentifier, DownloadPlan(name: name, sha: sha, efi: efi, fromRelease: fromRelease, sig: sig, mirror: mirrorURL(url)))
+        pendingDownload = (task.taskIdentifier, DownloadPlan(name: name, sha: sha, efi: efi, fromRelease: fromRelease, sig: sig,
+                                                             mirror: highDelay ? nil : mirrorURL(url), highDelay: highDelay))
         send("dl", ["state": "start"])
         task.resume()
     }
@@ -1064,9 +1169,9 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [unowned self] in
                 switch response {
                 case .alertFirstButtonReturn:
-                    startDownload(name: l.name, sha: l.sha, url: l.url, efi: efi, fromRelease: true, sig: l.sig)
+                    startDownload(name: l.name, sha: l.sha, url: l.url, efi: efi, fromRelease: true, sig: l.sig, highDelay: latestIsHighDelay)
                 case .alertSecondButtonReturn:
-                    selectLocalDriverFile(name: l.name, sha: l.sha, efi: efi, sig: l.sig)
+                    selectLocalDriverFile(name: l.name, sha: l.sha, efi: efi, sig: l.sig, highDelay: latestIsHighDelay)
                 case .alertThirdButtonReturn:
                     cancelUpdateDriver()
                 default: break
@@ -1088,7 +1193,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
     func rootPackage() -> (path: String, sha: String)? {
         PackagePin.choose(candidates: App.findPackages().compactMap { $0["path"] }, pinnedSha: Package.sha256, hash: { sha256(URL(fileURLWithPath: $0)) })
     }
-    func selectLocalDriverFile(name: String, sha: String, efi: String?, sig: String?) {
+    func selectLocalDriverFile(name: String, sha: String, efi: String?, sig: String?, highDelay: Bool = false) {
         let panel = NSOpenPanel()
         panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         panel.canChooseFiles = true
@@ -1117,7 +1222,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
                 send("dl", ["state": "error", "why": "\(url.lastPathComponent) is not \(name) (its SHA-256 does not match the release), so nothing was installed"])
                 return
             }
-            processDriverFile(at: tmpURL, plan: DownloadPlan(name: name, sha: sha, efi: efi, fromRelease: true, sig: sig))
+            processDriverFile(at: tmpURL, plan: DownloadPlan(name: name, sha: sha, efi: efi, fromRelease: true, sig: sig, highDelay: highDelay))
         }
     }
     func cancelUpdateDriver() {
@@ -1249,7 +1354,13 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDe
     private func processDriverFile(at loc: URL, plan: DownloadPlan) {
         let dst = support.appendingPathComponent(plan.name)
         guard sha256(loc) == plan.sha else { send("dl", ["state": "error", "why": "the download does not match its SHA-256, so it was thrown away"]); return }
-        if plan.fromRelease {
+        if plan.fromRelease && plan.highDelay {
+            // HighDelay: the SHA-256 above came from that release's SHA256SUMS; it carries no NullMoth signature.
+            guard let version = App.highDelayDriverVersion(plan.name) else {
+                send("dl", ["state": "error", "why": "\(plan.name) is not a HighDelay driver package, so it was not installed"]); return }
+            guard !ReleaseSignature.isDowngrade(version, installed: installedDriverVersion()) else {
+                send("dl", ["state": "error", "why": "this driver package is older than the installed driver, so it was not installed"]); return }
+        } else if plan.fromRelease {
             guard let sig = plan.sig, let version = App.releaseDriverVersion(plan.name), let bytes = try? Data(contentsOf: loc),
                   ReleaseSignature.verifyBound(data: bytes, product: "nullmoth-nvidia", version: version, signatureBase64: sig) else {
                 send("dl", ["state": "error", "why": "the driver package is not signed by NullMoth, so it was not installed"]); return }
