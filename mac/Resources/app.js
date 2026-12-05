@@ -219,14 +219,21 @@ const NM = {
     if (event === "upd") {
       if (data.state === "error") { $("updr").innerHTML = `<span class="bad">${esc(data.why)}</span>`; $("upddrv").hidden = true; }
       if (data.state === "checked") {
-        const have = data.installed ? `installed ${esc(data.installed)}, ` : "";
+        // coloured: versions in the accent colour, "up to date" cyan, "ready to update" amber, the source a tag
+        const v = (x) => `<span class="uv">${esc(x)}</span>`;
+        const have = data.installed ? `Installed ${v(data.installed)}, ` : "";
         const kind = data.prerelease ? "early release " : "";
-        $("updr").innerHTML = !data.installed
-          ? `1401 could not tell which driver version is installed. The newest ${kind}is ${esc(data.latest)}; updating to it is safe either way.`
-          : data.newer ? `${have}newest ${kind}${esc(data.latest)} - ready to update.` : `${have}you have the newest driver (${esc(data.latest)}).`;
+        let h = !data.installed
+          ? `1401 could not tell which driver version is installed. The newest ${kind}is ${v(data.latest)}; updating to it is safe either way.`
+          : data.newer ? `${have}newest ${kind}${v(data.latest)} - <span class="warn">ready to update.</span>`
+                       : `${have}<span class="good">you have the newest driver</span> (${v(data.latest)}).`;
+        if (data.source) h += `<br>Driver source: <span class="usrc">${esc(data.source)}</span>` + (data.source === "HighDelay"
+          ? ` <span class="unote">(HighDelay/nvidia-macos-driver-nvk, checked by its SHA256SUMS; <span class="uwarn">not NullMoth-signed</span>)</span>.` : ".");
+        if (data.app) h += data.appNewer ? `<br>App ${v(data.appHave)} -> ${v(data.app)} <span class="warn">is ready.</span>`
+                                         : `<br>The app (${v(data.appHave)}) <span class="good">is up to date.</span>`;
+        $("updr").innerHTML = h;
         $("upddrv").hidden = !data.newer;
         $("upddrv").disabled = !data.newer;
-        if (data.app) $("updr").innerHTML += data.appNewer ? ` App ${esc(data.appHave)} -> ${esc(data.app)} is ready.` : ` The app (${esc(data.appHave)}) is up to date.`;
         $("updapp").hidden = !data.appNewer;
         $("updapp").disabled = !data.appNewer;
       }

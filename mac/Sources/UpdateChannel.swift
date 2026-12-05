@@ -17,6 +17,10 @@ enum UpdateChannel {
     static let latestURL = URL(string: "https://api.github.com/repos/nullmoth/nvidia-macos-driver/releases/latest")!
     static let channelsURL = URL(string: "https://nullmothsystems.com/download/channels.json")!
     static let tagsBase = "https://api.github.com/repos/nullmoth/nvidia-macos-driver/releases/tags/"
+    // Driver updates are looked up here first (HighDelay's NVK build of the driver); the official release above is the
+    // fallback when this one cannot be read or has no usable package. App (1401) updates always come from the official one.
+    static let highDelayLatestURL = URL(string: "https://api.github.com/repos/HighDelay/nvidia-macos-driver-nvk/releases/latest")!
+    static let highDelayRepo = "https://github.com/HighDelay/nvidia-macos-driver-nvk"
 
     static var isOn: Bool {
         guard let d = try? Data(contentsOf: stateFile),
