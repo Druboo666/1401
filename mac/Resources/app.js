@@ -290,9 +290,15 @@ const NM = {
       if (data.state === "start") $("updr").textContent = `Downloading 1401 ${data.version}...`;
       if (data.state === "restarting") $("updr").textContent = `1401 ${data.version} checked - restarting into it...`;
     }
+    if (event === "archive") {
+      if (data.state === "reading") { $("arcbox").hidden = true; $("arcr").textContent = `Reading ${data.name}...`; return; }
+      if (!data.ok) { $("arcr").innerHTML = `<span class="bad">${esc(data.why)}</span>`; if (!data.sha) return; }
+      if (data.ok) { S.archive = data; showArchive(data); }
+      return;
+    }
     if (event === "run") {
       const busy = data.state === "start";
-      ["dry", "go", "rm", "dl", "updchk", "upddrv", "upd", "updc", "gkbannergo", "csbannergo", "csoff"].forEach((b) => ($(b).disabled = busy));
+      ["dry", "go", "rm", "dl", "updchk", "upddrv", "upd", "updc", "gkbannergo", "csbannergo", "csoff", "arcpick", "arcdry", "arcgo"].forEach((b) => ($(b).disabled = busy));
       if (busy) { $("logwrap").hidden = false; $("log").textContent = ""; return; }
       if (data.why) { $("logwrap").hidden = false; logLine(data.why); }
       if (data.state === "cancelled") {
@@ -320,6 +326,47 @@ const NM = {
 };
 window.NM = NM;
 
+// "Install a driver archive": the options come from the package's own install.sh (the app checks the answers again)
+const ARC_HELP = {
+  "--dlss": "NVIDIA DLSS support files",
+  "--audio": "HDMI / DisplayPort and HD Audio driver",
+  "--audio-only": "install only the audio driver, not the GPU driver",
+  "--intel-panel": "Intel panel driver for hybrid laptops (NMIntelFB)",
+  "--amd-panel": "AMD panel driver for hybrid laptops",
+  "--webkit-fixup": "Safari / WebKit helper: auto edits OpenCore, manual prints the steps, skip leaves it out",
+  "--efi-target": "the OpenCore partition (disk0s1) or mounted EFI/OC folder the installer may edit",
+};
+function showArchive(d) {
+  const id = d.identity || {};
+  let h = `<span class="uv">${esc(d.name)}</span>`;
+  if (d.version) h += ` - driver <span class="uv">${esc(d.version)}</span>`;
+  if (d.installed) h += ` (installed ${esc(d.installed)})`;
+  if (id.repository) h += `<br>From <span class="usrc">${esc(id.repository.replace(/^https:\/\/github.com\//, ""))}</span>${id.release_tag ? " " + esc(id.release_tag) : ""}`;
+  h += `<br><span class="unote">SHA-256 ${esc(d.sha)}</span>`;
+  if (!d.sums) h += `<br><span class="uwarn">It has no SHA256SUMS of its own.</span>`;
+  $("arcr").innerHTML = h;
+  const rows = (d.options || []).map((o) => {
+    const n = esc(o.name), help = ARC_HELP[o.name] ? esc(ARC_HELP[o.name]) : "";
+    let ctl;
+    if (o.kind === "choice") ctl = `<select data-opt="${n}"><option value="">installer default</option>${o.values.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join("")}</select>`;
+    else if (o.kind === "flag") ctl = `<label><input type="checkbox" data-opt="${n}"> on</label>`;
+    else ctl = `<input type="text" data-opt="${n}" placeholder="${o.name === "--efi-target" ? "disk0s1 or /Volumes/EFI/EFI/OC" : "value"}" spellcheck="false">`;
+    return `<tr><th>${n}</th><td>${ctl}</td><td>${help}</td></tr>`;
+  });
+  $("arcopts").innerHTML = rows.length ? rows.join("") : `<tr><td>This package's installer takes no options.</td></tr>`;
+  $("arcbox").hidden = false;
+}
+function archiveOpts() {
+  const o = {};
+  document.querySelectorAll("#arcopts [data-opt]").forEach((e) => {
+    const v = e.type === "checkbox" ? (e.checked ? "on" : "") : e.value.trim();
+    if (v) o[e.dataset.opt] = v;
+  });
+  return o;
+}
+$("arcpick").onclick = () => post({ act: "pickArchive" });
+$("arcdry").onclick = () => post({ act: "installArchive", opts: archiveOpts(), efi: efi(), dry: true });
+$("arcgo").onclick = () => post({ act: "installArchive", opts: archiveOpts(), efi: efi(), dry: false });
 $("cfgpick").onclick = () => post({ act: "pickconfig" });
 const efi = () => ($("efirow").hidden ? "auto" : $("efi").value);
 $("efi").onchange = () => {

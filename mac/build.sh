@@ -44,6 +44,8 @@ xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" S
 ${RUN[@]+"${RUN[@]}"} "$T/shell_quote_test" || { echo "STOP: a value put into a root shell line did not come back as one argument"; exit 1; }
 xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" Sources/Experimental.swift tests/experimental/main.swift -o "$T/experimental_test"
 ${RUN[@]+"${RUN[@]}"} "$T/experimental_test" || { echo "STOP: the experimental features list accepts something it must refuse"; exit 1; }
+xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" Sources/DriverArchive.swift tests/driver_archive/main.swift -o "$T/driver_archive_test"
+${RUN[@]+"${RUN[@]}"} "$T/driver_archive_test" || { echo "STOP: a driver archive option would reach its installer unchecked"; exit 1; }
 rm -rf "$T"
 cp Resources/* "$APP/Contents/Resources/"
 # test-only regions (# test-hook-begin/end: options that point a script at temp folders) never ship
@@ -129,7 +131,7 @@ HASHES=$(mktemp -d)/BundleHashes.swift
   echo '    ]'; echo '}'
 } > "$HASHES"
 xcrun swiftc -warnings-as-errors -O -target x86_64-apple-macos15.0 -sdk "$SDK" -framework WebKit -framework Metal -framework IOKit \
-  Sources/main.swift Sources/Net.swift Sources/SoftFail.swift Sources/WebLock.swift Sources/RyzenPower.swift Sources/PackagePin.swift Sources/Experimental.swift Sources/GPUBoost.swift Sources/ConfigChoice.swift Sources/TesterLane.swift Sources/ArmApps.swift Sources/ReachedDesktop.swift Sources/profile.swift Sources/redaction.swift Sources/ReportFreshness.swift Sources/actions.swift Sources/diagnostics.swift Sources/HardwareMap.swift Sources/HardwareMapWorker.swift Sources/NativePeripheralFacts.swift Sources/SavedReports.swift Sources/ReportQueue.swift Sources/Privileged.swift Sources/ReleaseSignature.swift Sources/UpdateChannel.swift Sources/Mirror.swift Sources/EfiRules.swift Sources/EfiCheck.swift Sources/TitleBar.swift Sources/OSGate.swift Sources/DriverSettings.swift Sources/GpuFacts.swift Sources/SettingsPanel.swift Sources/GameMode.swift Sources/GameModeUI.swift "$HASHES" -o "$APP/Contents/MacOS/1401"
+  Sources/main.swift Sources/Net.swift Sources/SoftFail.swift Sources/WebLock.swift Sources/RyzenPower.swift Sources/PackagePin.swift Sources/Experimental.swift Sources/GPUBoost.swift Sources/ConfigChoice.swift Sources/TesterLane.swift Sources/ArmApps.swift Sources/ReachedDesktop.swift Sources/profile.swift Sources/redaction.swift Sources/ReportFreshness.swift Sources/actions.swift Sources/diagnostics.swift Sources/HardwareMap.swift Sources/HardwareMapWorker.swift Sources/NativePeripheralFacts.swift Sources/SavedReports.swift Sources/ReportQueue.swift Sources/Privileged.swift Sources/ReleaseSignature.swift Sources/UpdateChannel.swift Sources/Mirror.swift Sources/EfiRules.swift Sources/EfiCheck.swift Sources/TitleBar.swift Sources/OSGate.swift Sources/DriverSettings.swift Sources/GpuFacts.swift Sources/SettingsPanel.swift Sources/GameMode.swift Sources/GameModeUI.swift Sources/DriverArchive.swift "$HASHES" -o "$APP/Contents/MacOS/1401"
 # --options runtime,library: library validation, so only code signed by the
 # same identity loads into the bundle. Was a bare ad-hoc signature, which let
 # any dropped-in library load into the process that asks for the password.
